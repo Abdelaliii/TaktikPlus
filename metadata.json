@@ -1,0 +1,6 @@
+{
+  "name": "TaktikPuls",
+  "description": "Empirische Fußball-Taktik- und Spielstrategie-Plattform mit interaktivem Spielfeld, On/Off-Positionsstatistiken und datengestütztem Matchplan.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,711 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================
+    // Global Hardened Primitives
+    // =========================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Master Gate for personal workspace subcollections
+    function hasValidWorkspace(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    }
+
+    // RBAC Gates for Shared Teams (Head Coach & Assistant Coach)
+    function isTeamMember(teamId) {
+      return isVerifiedUser() &&
+        isValidId(teamId) &&
+        exists(/databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid));
+    }
+
+    function isTeamHeadCoach(teamId) {
+      return isTeamMember(teamId) &&
+        get(/databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid)).data.role == 'head_coach';
+    }
+
+    // =========================================================
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // =========================================================
+    function isValidFormation(f) {
+      return f is string && f in [
+        '4-3-3', '4-2-3-1', '4-4-2', '3-5-2', '4-1-4-1', '3-4-3', '5-3-2',
+        '3-3-2', '3-2-3', '2-4-2',
+        '2-3-1', '3-2-1', '2-2-2'
+      ];
+    }
+
+    function isValidGameFormat(f) {
+      return f is string && f in ['11v11', '9v9', '7v7'];
+    }
+
+    function isValidAgeGroup(a) {
+      return a is string && a in [
+        'E-Jugend', 'D-Jugend', 'C-Jugend', 'B-Jugend', 'A-Jugend',
+        'Herren', 'Frauen', 'Alte Herren'
+      ];
+    }
+
+    function isValidMatchDuration(d) {
+      return d is int && d in [50, 60, 70, 80, 90];
+    }
+
+    function isValidTeamRole(r) {
+      return r is string && r in ['head_coach', 'assistant_coach'];
+    }
+
+    function isValidFoot(f) {
+      return f is string && f in ['rechts', 'links', 'beidfüßig'];
+    }
+
+    function isValidFitness(s) {
+      return s is string && s in ['fit', 'angeschlagen', 'fehlt'];
+    }
+
+    function isValidStrength(s) {
+      return s is string && s in ['schwach', 'mittel', 'stark'];
+    }
+
+    function isValidStyle(s) {
+      return s is string && s in ['Ballbesitz', 'Pressing', 'Konter', 'Kompakt'];
+    }
+
+    function isValidSide(s) {
+      return s is string && s in ['links', 'ausgeglichen', 'rechts'];
+    }
+
+    function isValidRating(val) {
+      return val is int && val >= 1 && val <= 10;
+    }
+
+    function isValidCoachWorkspace(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'clubName',
+          'activeOpponentId',
+          'activeFormation',
+          'lineup',
+          'demoSeeded',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'clubName',
+          'ageGroup',
+          'activeOpponentId',
+          'activeFormation',
+          'gameFormat',
+          'matchDuration',
+          'activeSeason',
+          'recencyWeighting',
+          'activeTeamId',
+          'lineup',
+          'demoSeeded',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == request.auth.uid && data.uid == userId && isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.clubName is string && data.clubName.size() >= 1 && data.clubName.size() <= 80 &&
+        data.activeOpponentId is string && data.activeOpponentId.size() <= 128 && data.activeOpponentId.matches('^[a-zA-Z0-9_\\-]*$') &&
+        isValidFormation(data.activeFormation) &&
+        (!('ageGroup' in data) || isValidAgeGroup(data.ageGroup)) &&
+        (!('gameFormat' in data) || isValidGameFormat(data.gameFormat)) &&
+        (!('matchDuration' in data) || isValidMatchDuration(data.matchDuration)) &&
+        (!('activeSeason' in data) || (data.activeSeason is string && data.activeSeason.size() >= 1 && data.activeSeason.size() <= 16)) &&
+        (!('recencyWeighting' in data) || data.recencyWeighting is bool) &&
+        (!('activeTeamId' in data) || (data.activeTeamId is string && data.activeTeamId.size() <= 128 && data.activeTeamId.matches('^[a-zA-Z0-9_\\-]*$'))) &&
+        data.lineup is map && data.lineup.size() <= 11 &&
+        data.demoSeeded is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCoachPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == request.auth.uid && data.uid == userId && isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 && data.email == request.auth.token.email &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTeamLink(data, userId, teamId) {
+      return data.keys().hasAll([
+          'ownerId', 'teamId', 'teamName', 'role', 'gameFormat', 'matchDuration', 'season', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'teamId', 'teamName', 'role', 'ageGroup', 'gameFormat', 'matchDuration', 'season', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId &&
+        data.teamId is string && data.teamId == teamId && isValidId(data.teamId) &&
+        data.teamName is string && data.teamName.size() >= 1 && data.teamName.size() <= 80 &&
+        isValidTeamRole(data.role) &&
+        (!('ageGroup' in data) || isValidAgeGroup(data.ageGroup)) &&
+        isValidGameFormat(data.gameFormat) &&
+        isValidMatchDuration(data.matchDuration) &&
+        data.season is string && data.season.size() >= 1 && data.season.size() <= 16 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSharedTeam(data, teamId) {
+      return data.keys().hasAll([
+          'id', 'name', 'headCoachUid', 'gameFormat', 'matchDuration', 'activeSeason',
+          'recencyWeighting', 'activeOpponentId', 'activeFormation', 'lineup', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'headCoachUid', 'ageGroup', 'gameFormat', 'matchDuration', 'activeSeason',
+          'recencyWeighting', 'activeOpponentId', 'activeFormation', 'lineup', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == teamId && isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.headCoachUid is string && isValidId(data.headCoachUid) &&
+        (!('ageGroup' in data) || isValidAgeGroup(data.ageGroup)) &&
+        isValidGameFormat(data.gameFormat) &&
+        isValidMatchDuration(data.matchDuration) &&
+        data.activeSeason is string && data.activeSeason.size() >= 1 && data.activeSeason.size() <= 16 &&
+        data.recencyWeighting is bool &&
+        data.activeOpponentId is string && data.activeOpponentId.size() <= 128 && data.activeOpponentId.matches('^[a-zA-Z0-9_\\-]*$') &&
+        isValidFormation(data.activeFormation) &&
+        data.lineup is map && data.lineup.size() <= 11 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTeamMember(data, teamId, memberUid) {
+      return data.keys().hasAll(['uid', 'teamId', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'teamId', 'displayName', 'role', 'joinedViaInvite', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == memberUid && isValidId(data.uid) &&
+        data.teamId is string && data.teamId == teamId && isValidId(data.teamId) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        isValidTeamRole(data.role) &&
+        (!('joinedViaInvite' in data) || (data.joinedViaInvite is string && data.joinedViaInvite.size() >= 6 && data.joinedViaInvite.size() <= 32 && isValidId(data.joinedViaInvite))) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTeamInvite(data, inviteCode) {
+      return data.keys().hasAll(['code', 'teamId', 'teamName', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'teamId', 'teamName', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        data.code is string && data.code == inviteCode && data.code.size() >= 6 && data.code.size() <= 32 && isValidId(data.code) &&
+        data.teamId is string && isValidId(data.teamId) &&
+        data.teamName is string && data.teamName.size() >= 1 && data.teamName.size() <= 80 &&
+        data.createdByUid is string && data.createdByUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlayerCore(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.number is int && data.number >= 1 && data.number <= 99 &&
+        isValidFoot(data.foot) &&
+        data.primaryPositions is list &&
+        data.primaryPositions.size() >= 1 &&
+        data.primaryPositions.size() <= 2 &&
+        data.primaryPositions[0] is string &&
+        data.primaryPositions.hasOnly(['TW', 'LV', 'IV', 'RV', 'ZDM', 'ZM', 'ZOM', 'LA', 'RA', 'ST']) &&
+        isValidRating(data.pace) &&
+        isValidRating(data.technique) &&
+        isValidRating(data.defense) &&
+        isValidFitness(data.status) &&
+        (!('archived' in data) || data.archived is bool) &&
+        (!('ratingHistory' in data) || (data.ratingHistory is list && data.ratingHistory.size() <= 24 && (data.ratingHistory.size() == 0 || data.ratingHistory[0] is map))) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlayer(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'number', 'foot', 'primaryPositions',
+          'pace', 'technique', 'defense', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'name', 'number', 'foot', 'primaryPositions',
+          'pace', 'technique', 'defense', 'status', 'archived', 'ratingHistory', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId && isValidId(data.ownerId) &&
+        isValidPlayerCore(data);
+    }
+
+    function isValidTeamPlayer(data, teamId) {
+      return data.keys().hasAll([
+          'teamId', 'name', 'number', 'foot', 'primaryPositions',
+          'pace', 'technique', 'defense', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'teamId', 'name', 'number', 'foot', 'primaryPositions',
+          'pace', 'technique', 'defense', 'status', 'archived', 'ratingHistory', 'createdAt', 'updatedAt'
+        ]) &&
+        data.teamId is string && data.teamId == teamId && isValidId(data.teamId) &&
+        isValidPlayerCore(data);
+    }
+
+    function isValidMatchCore(data) {
+      return data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        (!('season' in data) || (data.season is string && data.season.size() >= 1 && data.season.size() <= 16)) &&
+        (!('durationMinutes' in data) || (data.durationMinutes is int && data.durationMinutes >= 40 && data.durationMinutes <= 120)) &&
+        data.opponentName is string && data.opponentName.size() >= 1 && data.opponentName.size() <= 80 &&
+        isValidStrength(data.opponentStrength) &&
+        isValidStyle(data.opponentStyle) &&
+        data.goalsFor is int && data.goalsFor >= 0 && data.goalsFor <= 30 &&
+        data.goalsAgainst is int && data.goalsAgainst >= 0 && data.goalsAgainst <= 30 &&
+        data.stints is list && data.stints.size() <= 35 && (data.stints.size() == 0 || data.stints[0] is map) &&
+        data.goalEvents is list && data.goalEvents.size() <= 40 && (data.goalEvents.size() == 0 || data.goalEvents[0] is map) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMatchRecord(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'date', 'opponentName', 'opponentStrength', 'opponentStyle',
+          'goalsFor', 'goalsAgainst', 'stints', 'goalEvents', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'date', 'season', 'durationMinutes', 'opponentName', 'opponentStrength', 'opponentStyle',
+          'goalsFor', 'goalsAgainst', 'stints', 'goalEvents', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId && isValidId(data.ownerId) &&
+        isValidMatchCore(data);
+    }
+
+    function isValidTeamMatchRecord(data, teamId) {
+      return data.keys().hasAll([
+          'teamId', 'date', 'opponentName', 'opponentStrength', 'opponentStyle',
+          'goalsFor', 'goalsAgainst', 'stints', 'goalEvents', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'teamId', 'date', 'season', 'durationMinutes', 'opponentName', 'opponentStrength', 'opponentStyle',
+          'goalsFor', 'goalsAgainst', 'stints', 'goalEvents', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.teamId is string && data.teamId == teamId && isValidId(data.teamId) &&
+        isValidMatchCore(data);
+    }
+
+    function isValidOpponentCore(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.leagueContext is string && data.leagueContext.size() <= 80 &&
+        isValidRating(data.pressingHeight) &&
+        isValidRating(data.buildupStrength) &&
+        isValidRating(data.wingFocus) &&
+        isValidSide(data.strongSide) &&
+        isValidRating(data.counterThreat) &&
+        isValidRating(data.setPieceThreat) &&
+        data.notes is string && data.notes.size() <= 600 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOpponentProfile(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'leagueContext', 'pressingHeight', 'buildupStrength',
+          'wingFocus', 'strongSide', 'counterThreat', 'setPieceThreat', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'name', 'leagueContext', 'pressingHeight', 'buildupStrength',
+          'wingFocus', 'strongSide', 'counterThreat', 'setPieceThreat', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId && isValidId(data.ownerId) &&
+        isValidOpponentCore(data);
+    }
+
+    function isValidTeamOpponentProfile(data, teamId) {
+      return data.keys().hasAll([
+          'teamId', 'name', 'leagueContext', 'pressingHeight', 'buildupStrength',
+          'wingFocus', 'strongSide', 'counterThreat', 'setPieceThreat', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'teamId', 'name', 'leagueContext', 'pressingHeight', 'buildupStrength',
+          'wingFocus', 'strongSide', 'counterThreat', 'setPieceThreat', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.teamId is string && data.teamId == teamId && isValidId(data.teamId) &&
+        isValidOpponentCore(data);
+    }
+
+    function isValidFeedback(data) {
+      return data.keys().hasAll(['ownerId', 'category', 'message', 'page', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'category', 'message', 'page', 'createdAt']) &&
+        data.ownerId is string && data.ownerId == request.auth.uid &&
+        data.category is string && data.category in ['bug', 'idee', 'lob', 'sonstiges'] &&
+        data.message is string && data.message.size() >= 3 && data.message.size() <= 1500 &&
+        data.page is string && data.page.size() >= 1 && data.page.size() <= 40 &&
+        data.createdAt is timestamp;
+    }
+
+    // =========================================================
+    // Personal Coach Workspace Rules
+    // =========================================================
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidCoachWorkspace(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidCoachWorkspace(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action: Update tactical lineup / formation / ageGroup / format / season / recency
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'activeOpponentId', 'activeFormation', 'lineup', 'ageGroup', 'gameFormat',
+            'matchDuration', 'activeSeason', 'recencyWeighting', 'activeTeamId', 'updatedAt'
+          ]) ||
+          // Action: Update club or coach display settings
+          incoming().diff(existing()).affectedKeys().hasOnly(['clubName', 'displayName', 'updatedAt']) ||
+          // Action: Import or seed workspace state
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'clubName', 'displayName', 'ageGroup', 'activeOpponentId', 'activeFormation', 'lineup',
+            'gameFormat', 'matchDuration', 'activeSeason', 'recencyWeighting', 'demoSeeded', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Split Collection PII Isolation
+      match /private/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && docId == 'info';
+        allow list: if false;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          docId == 'info' &&
+          isValidCoachPrivateInfo(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasValidWorkspace(userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          docId == 'info' &&
+          isValidCoachPrivateInfo(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']) &&
+          hasValidWorkspace(userId);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && docId == 'info' && hasValidWorkspace(userId);
+      }
+
+      // Coach's Multi-Team Directory Links
+      match /teamLinks/{teamId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(teamId) && hasValidWorkspace(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(teamId) &&
+          isValidTeamLink(incoming(), userId, teamId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasValidWorkspace(userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(teamId) &&
+          isValidTeamLink(incoming(), userId, teamId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().teamId == existing().teamId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['teamName', 'ageGroup', 'gameFormat', 'matchDuration', 'season', 'updatedAt']) &&
+          hasValidWorkspace(userId);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(teamId) && hasValidWorkspace(userId);
+      }
+
+      match /players/{playerId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(playerId) && hasValidWorkspace(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(playerId) &&
+          isValidPlayer(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasValidWorkspace(userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(playerId) &&
+          isValidPlayer(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'number', 'foot', 'primaryPositions', 'pace', 'technique',
+            'defense', 'status', 'archived', 'ratingHistory', 'updatedAt'
+          ]) &&
+          hasValidWorkspace(userId);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(playerId) && hasValidWorkspace(userId);
+      }
+
+      match /matches/{matchId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(matchId) && hasValidWorkspace(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(matchId) &&
+          isValidMatchRecord(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasValidWorkspace(userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(matchId) &&
+          isValidMatchRecord(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'date', 'season', 'durationMinutes', 'opponentName', 'opponentStrength',
+            'opponentStyle', 'goalsFor', 'goalsAgainst', 'stints', 'goalEvents', 'notes', 'updatedAt'
+          ]) &&
+          hasValidWorkspace(userId);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(matchId) && hasValidWorkspace(userId);
+      }
+
+      match /opponents/{opponentId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(opponentId) && hasValidWorkspace(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(opponentId) &&
+          isValidOpponentProfile(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasValidWorkspace(userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(opponentId) &&
+          isValidOpponentProfile(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'leagueContext', 'pressingHeight', 'buildupStrength',
+            'wingFocus', 'strongSide', 'counterThreat', 'setPieceThreat', 'notes', 'updatedAt'
+          ]) &&
+          hasValidWorkspace(userId);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(opponentId) && hasValidWorkspace(userId);
+      }
+    }
+
+    // =========================================================
+    // Shared Multi-Coach Teams (RBAC: Head Coach + Co-Trainer)
+    // =========================================================
+    match /teams/{teamId} {
+      allow get: if isTeamMember(teamId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(teamId) &&
+        isValidSharedTeam(incoming(), teamId) &&
+        incoming().headCoachUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isTeamMember(teamId) &&
+        isValidSharedTeam(incoming(), teamId) &&
+        incoming().id == existing().id &&
+        incoming().headCoachUid == existing().headCoachUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action: Update live tactics/formation/lineup/ageGroup/format/season (Head Coach & Co-Trainer)
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'activeOpponentId', 'activeFormation', 'lineup', 'ageGroup', 'gameFormat',
+            'matchDuration', 'activeSeason', 'recencyWeighting', 'updatedAt'
+          ]) ||
+          // Action: Rename team (Head Coach only)
+          (isTeamHeadCoach(teamId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']))
+        );
+
+      allow delete: if isTeamHeadCoach(teamId);
+
+      // RBAC Team Members Subcollection
+      match /members/{memberUid} {
+        allow get: if isTeamMember(teamId) && isValidId(memberUid);
+        allow list: if isTeamMember(teamId) && resource.data.teamId == teamId;
+
+        // Head Coach bootstraps own membership OR invited Co-Trainer joins with a valid invite code
+        allow create: if isVerifiedUser() &&
+          isValidId(teamId) &&
+          isValidId(memberUid) &&
+          request.auth.uid == memberUid &&
+          isValidTeamMember(incoming(), teamId, memberUid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
+            (
+              incoming().role == 'head_coach' &&
+              exists(/databases/$(database)/documents/teams/$(teamId)) &&
+              get(/databases/$(database)/documents/teams/$(teamId)).data.headCoachUid == request.auth.uid
+            ) || (
+              incoming().role == 'assistant_coach' &&
+              'joinedViaInvite' in incoming() &&
+              exists(/databases/$(database)/documents/teamInvites/$(incoming().joinedViaInvite)) &&
+              get(/databases/$(database)/documents/teamInvites/$(incoming().joinedViaInvite)).data.teamId == teamId
+            )
+          );
+
+        allow update: if false;
+
+        // Head Coach may remove assistants, or an assistant may leave the team
+        allow delete: if isValidId(teamId) && isValidId(memberUid) && (
+          (isTeamHeadCoach(teamId) && memberUid != request.auth.uid) ||
+          (isTeamMember(teamId) && request.auth.uid == memberUid && existing().role == 'assistant_coach')
+        );
+      }
+
+      match /players/{playerId} {
+        allow get: if isTeamMember(teamId) && isValidId(playerId);
+        allow list: if isTeamMember(teamId) && resource.data.teamId == teamId;
+
+        allow create: if isTeamMember(teamId) &&
+          isValidId(playerId) &&
+          isValidTeamPlayer(incoming(), teamId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isTeamMember(teamId) &&
+          isValidId(playerId) &&
+          isValidTeamPlayer(incoming(), teamId) &&
+          incoming().teamId == existing().teamId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'number', 'foot', 'primaryPositions', 'pace', 'technique',
+            'defense', 'status', 'archived', 'ratingHistory', 'updatedAt'
+          ]);
+
+        allow delete: if isTeamMember(teamId) && isValidId(playerId);
+      }
+
+      match /matches/{matchId} {
+        allow get: if isTeamMember(teamId) && isValidId(matchId);
+        allow list: if isTeamMember(teamId) && resource.data.teamId == teamId;
+
+        allow create: if isTeamMember(teamId) &&
+          isValidId(matchId) &&
+          isValidTeamMatchRecord(incoming(), teamId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isTeamMember(teamId) &&
+          isValidId(matchId) &&
+          isValidTeamMatchRecord(incoming(), teamId) &&
+          incoming().teamId == existing().teamId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'date', 'season', 'durationMinutes', 'opponentName', 'opponentStrength',
+            'opponentStyle', 'goalsFor', 'goalsAgainst', 'stints', 'goalEvents', 'notes', 'updatedAt'
+          ]);
+
+        allow delete: if isTeamMember(teamId) && isValidId(matchId);
+      }
+
+      match /opponents/{opponentId} {
+        allow get: if isTeamMember(teamId) && isValidId(opponentId);
+        allow list: if isTeamMember(teamId) && resource.data.teamId == teamId;
+
+        allow create: if isTeamMember(teamId) &&
+          isValidId(opponentId) &&
+          isValidTeamOpponentProfile(incoming(), teamId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isTeamMember(teamId) &&
+          isValidId(opponentId) &&
+          isValidTeamOpponentProfile(incoming(), teamId) &&
+          incoming().teamId == existing().teamId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'leagueContext', 'pressingHeight', 'buildupStrength',
+            'wingFocus', 'strongSide', 'counterThreat', 'setPieceThreat', 'notes', 'updatedAt'
+          ]);
+
+        allow delete: if isTeamMember(teamId) && isValidId(opponentId);
+      }
+    }
+
+    // =========================================================
+    // Co-Trainer Invite Codes (Single-Lookup Only, No Listing)
+    // =========================================================
+    match /teamInvites/{inviteCode} {
+      allow get: if isVerifiedUser() && isValidId(inviteCode);
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(inviteCode) &&
+        isValidTeamInvite(incoming(), inviteCode) &&
+        isTeamHeadCoach(incoming().teamId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(inviteCode) &&
+        isTeamHeadCoach(existing().teamId);
+    }
+
+    // =========================================================
+    // Feedback Dropbox (Authenticated Create-Only, Zero Leak)
+    // =========================================================
+    match /feedback/{feedbackId} {
+      allow read, update, delete: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(feedbackId) &&
+        isValidFeedback(incoming()) &&
+        incoming().createdAt == request.time;
+    }
+  }
+}
